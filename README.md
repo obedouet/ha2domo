@@ -4,6 +4,10 @@ This repository contains Domoticz plugins made from the code in Home Assistant. 
 
 Plugins provided as-is, use them at your own risk.
 
+## Audi Connect
+
+See [README](audi-plugin/README.md)
+
 ## Freebox
 
 See [README](freebox-plugin/README.md)
