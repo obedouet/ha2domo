@@ -22,19 +22,21 @@
 #
 # Read-only sensors only: no locking, no climate/climatisation commands.
 #
-# Mapping (devices are created on demand, when the vehicle reports the field):
-#   - mileage                    -> Custom sensor (odometer, km)
-#   - range/hybrid/engine ranges -> Custom sensors (km, %)
-#   - tank/oil level             -> Custom sensors (%)
-#   - service/oil/AdBlue counters-> Custom sensors (km, days)
-#   - trip data short/long       -> Custom sensors (km, km/h, l/100km, kWh/100km, min)
+# Mapping (devices are created on demand, when the vehicle reports the field;
+# devices found with an outdated Type/Subtype are deleted and recreated once):
+#   - mileage/ranges/distances   -> General Distance (Type=243, Subtype=27)
+#   - state of charge, levels    -> General Percentage (Type=243, Subtype=6)
+#   - service/oil time counters, -> Counter Incremental Time
+#     trip durations               (Type=113, Subtype=0, SwitchType=5), value in seconds
+#   - trip electric consumption  -> General Custom (Type=243, Subtype=31,
+#                                    Options {"Custom": "1;kwh/100"})
+#   - speed, fuel consumption    -> General Custom (Type=243, Subtype=0)
 #   - outdoor temperature        -> Temperature device (Type=80, Subtype=5)
 #   - doors/windows/trunk/hood   -> Contact devices (Type=244, Subtype=73, Switchtype=11)
-#   - state of charge            -> Battery device (Type=243, Subtype=1)
 #   - charging state, last update-> Text sensors (Type=243, Subtype=19)
 #
 """
-<plugin key="audi" name="Audi Connect" author="obedouet" version="0.1" wikilink="https://github.com/audiconnect/audi_connect_ha">
+<plugin key="audi" name="Audi Connect" author="obedouet" version="0.2" wikilink="https://github.com/audiconnect/audi_connect_ha">
     <params>
         <param field="mCountry" label="Country code" width="30px" required="true" default="FR"/>
         <param field="mToken" label="Refresh token (empty = browser Auth0 login)" width="300px" required="false"/>
@@ -79,13 +81,14 @@ TRIP_BUCKETS = (
     ("longterm_reset", "Long trip reset"),
 )
 
+# (api key, label, sensor kind, unit); counter_time values are converted min -> s
 TRIP_METRICS = (
-    ("mileage", "distance", "km"),
-    ("averageSpeed", "avg speed", "km/h"),
-    ("averageFuelConsumption", "fuel", "l/100km"),
-    ("averageElectricEngineConsumption", "electric", "kWh/100km"),
-    ("traveltime", "time", "min"),
-    ("zeroEmissionDistance", "zero-emission", "km"),
+    ("mileage", "distance", "distance", "km"),
+    ("averageSpeed", "avg speed", "numeric", "km/h"),
+    ("averageFuelConsumption", "fuel", "numeric", "l/100km"),
+    ("averageElectricEngineConsumption", "electric", "kwh100", None),
+    ("traveltime", "time", "counter_time", None),
+    ("zeroEmissionDistance", "zero-emission", "distance", "km"),
 )
 
 # CARIAD BFF trip probe (research doc 06 phase 1: read-only, bounded, with
@@ -96,14 +99,26 @@ TRIP_KINDS_BFF = (
     ("cyclic", "Trip cyclic"),
 )
 
+# (field, label, sensor kind, unit); duration (minutes) -> counter seconds
 TRIP_BFF_METRICS = (
-    ("distance", "km", "distance"),
-    ("duration", "min", "duration"),
-    ("avg_speed", "km/h", "avg speed"),
-    ("fuel", "l/100km", "fuel"),
-    ("electric", "kWh/100km", "electric"),
-    ("zero_emission", "km", "zero-emission"),
+    ("distance", "distance", "distance", "km"),
+    ("duration", "duration", "counter_time", None),
+    ("avg_speed", "avg speed", "numeric", "km/h"),
+    ("fuel", "fuel", "numeric", "l/100km"),
+    ("electric", "electric", "kwh100", None),
+    ("zero_emission", "zero-emission", "distance", "km"),
 )
+
+SENSOR_SPECS = {
+    "numeric": (243, 0),
+    "distance": (243, 27),
+    "percent": (243, 6),
+    "kwh100": (243, 31),
+    "counter_time": (113, 0),
+    "temp": (80, 5),
+    "text": (243, 19),
+    "contact": (244, 73),
+}
 
 TRIP_404_COOLDOWN = 86400
 TRIP_DENIED_COOLDOWN = 86400
@@ -392,21 +407,21 @@ class BasePlugin:
             vin = vehicle.vin
             prefix = prefixes[vin]
 
-            self._sensor(vin, prefix, "mileage", "Odometer", "numeric", "km", vehicle.mileage)
-            self._sensor(vin, prefix, "range", "Range", "numeric", "km", vehicle.range)
-            self._sensor(vin, prefix, "hybrid_range", "Hybrid range", "numeric", "km", vehicle.hybrid_range)
-            self._sensor(vin, prefix, "primary_engine_range", "Range engine 1", "numeric", "km", vehicle.primary_engine_range)
-            self._sensor(vin, prefix, "primary_engine_range_percent", "Engine 1 range", "numeric", "%", vehicle.primary_engine_range_percent)
-            self._sensor(vin, prefix, "secondary_engine_range", "Range engine 2", "numeric", "km", vehicle.secondary_engine_range)
-            self._sensor(vin, prefix, "secondary_engine_range_percent", "Engine 2 range", "numeric", "%", vehicle.secondary_engine_range_percent)
-            self._sensor(vin, prefix, "tank_level", "Tank level", "numeric", "%", vehicle.tank_level)
-            self._sensor(vin, prefix, "oil_level", "Oil level", "numeric", "%", vehicle.oil_level)
-            self._sensor(vin, prefix, "service_adblue_distance", "AdBlue range", "numeric", "km", vehicle.service_adblue_distance)
-            self._sensor(vin, prefix, "service_inspection_distance", "Service distance", "numeric", "km", vehicle.service_inspection_distance)
-            self._sensor(vin, prefix, "service_inspection_time", "Service time", "numeric", "days", vehicle.service_inspection_time)
-            self._sensor(vin, prefix, "oil_change_distance", "Oil change distance", "numeric", "km", vehicle.oil_change_distance)
-            self._sensor(vin, prefix, "oil_change_time", "Oil change time", "numeric", "days", vehicle.oil_change_time)
-            self._sensor(vin, prefix, "state_of_charge", "Battery", "battery", "%", vehicle.state_of_charge)
+            self._sensor(vin, prefix, "mileage", "Odometer", "distance", "km", vehicle.mileage)
+            self._sensor(vin, prefix, "range", "Range", "distance", "km", vehicle.range)
+            self._sensor(vin, prefix, "hybrid_range", "Hybrid range", "distance", "km", vehicle.hybrid_range)
+            self._sensor(vin, prefix, "primary_engine_range", "Range engine 1", "distance", "km", vehicle.primary_engine_range)
+            self._sensor(vin, prefix, "primary_engine_range_percent", "Engine 1 range", "percent", "%", vehicle.primary_engine_range_percent)
+            self._sensor(vin, prefix, "secondary_engine_range", "Range engine 2", "distance", "km", vehicle.secondary_engine_range)
+            self._sensor(vin, prefix, "secondary_engine_range_percent", "Engine 2 range", "percent", "%", vehicle.secondary_engine_range_percent)
+            self._sensor(vin, prefix, "tank_level", "Tank level", "percent", "%", vehicle.tank_level)
+            self._sensor(vin, prefix, "oil_level", "Oil level", "percent", "%", vehicle.oil_level)
+            self._sensor(vin, prefix, "service_adblue_distance", "AdBlue range", "distance", "km", vehicle.service_adblue_distance)
+            self._sensor(vin, prefix, "service_inspection_distance", "Service distance", "distance", "km", vehicle.service_inspection_distance)
+            self._sensor(vin, prefix, "oil_change_distance", "Oil change distance", "distance", "km", vehicle.oil_change_distance)
+            self._sensor_days(vin, prefix, "service_inspection_time", "Service time", vehicle.service_inspection_time)
+            self._sensor_days(vin, prefix, "oil_change_time", "Oil change time", vehicle.oil_change_time)
+            self._sensor(vin, prefix, "state_of_charge", "Battery", "percent", "%", vehicle.state_of_charge)
             self._sensor(vin, prefix, "outdoor_temperature", "Outdoor temperature", "temp", "°C", vehicle.outdoor_temperature)
             self._sensor(vin, prefix, "charging_state", "Charging", "text", None, vehicle.charging_state)
 
@@ -428,15 +443,21 @@ class BasePlugin:
                 trip = getattr(vehicle, prop, None)
                 if not isinstance(trip, dict):
                     continue
-                for metric, metric_label, unit in TRIP_METRICS:
+                for metric, metric_label, metric_kind, metric_unit in TRIP_METRICS:
+                    value = trip.get(metric)
+                    if metric_kind == "counter_time" and value is not None:
+                        try:
+                            value = float(value) * 60
+                        except (TypeError, ValueError):
+                            continue
                     self._sensor(
                         vin,
                         prefix,
                         f"{prop}_{metric}",
                         f"{bucket_label} {metric_label}",
-                        "numeric",
-                        unit,
-                        trip.get(metric),
+                        metric_kind,
+                        metric_unit,
+                        value,
                     )
 
     async def _update_cariad_trips(self, account):
@@ -486,17 +507,19 @@ class BasePlugin:
                     Domoticz.Log(f"Audi: CARIAD trip {kind} response keys: {keys}")
                     self.trip_keys_logged.add(cooldown_key)
                 fields = self._bff_trip_fields(payload)
-                for metric, unit, metric_label in TRIP_BFF_METRICS:
+                for metric, metric_label, metric_kind, metric_unit in TRIP_BFF_METRICS:
                     value = fields.get(metric)
                     if value is None:
                         continue
+                    if metric_kind == "counter_time":
+                        value *= 60
                     self._sensor(
                         vin,
                         prefix,
                         f"bfftrip_{kind}_{metric}",
                         f"{label} {metric_label}",
-                        "numeric",
-                        unit,
+                        metric_kind,
+                        metric_unit,
                         value,
                     )
 
@@ -528,10 +551,19 @@ class BasePlugin:
             "zero_emission": first_number("zeroEmissionDistance", "zeroEmission"),
         }
 
+    def _sensor_days(self, vin, prefix, key, label, days):
+        if days is None:
+            return
+        try:
+            seconds = float(days) * 86400
+        except (TypeError, ValueError):
+            return
+        self._sensor(vin, prefix, key, label, "counter_time", None, seconds)
+
     def _sensor(self, vin, prefix, key, label, kind, unit, value):
         if value is None or value == "":
             return
-        if kind in ("numeric", "temp", "battery"):
+        if kind in ("numeric", "temp", "distance", "percent", "kwh100", "counter_time"):
             try:
                 value = float(value)
             except (TypeError, ValueError):
@@ -542,7 +574,23 @@ class BasePlugin:
         if unit_num is None:
             unit_num = self._match_existing(dev_key)
             if unit_num is not None:
-                self.units[dev_key] = unit_num
+                expected = SENSOR_SPECS[kind]
+                dev = Devices[unit_num]
+                found = (getattr(dev, "Type", None), getattr(dev, "SubType", None))
+                if found != expected:
+                    Domoticz.Log(
+                        f"Audi: recreating '{prefix} {label}' with corrected type "
+                        f"({found[0]}/{found[1]} -> {expected[0]}/{expected[1]})"
+                    )
+                    try:
+                        dev.Delete()
+                    except Exception as exc:
+                        Domoticz.Error(f"Audi: cannot delete stale device for {dev_key}: {exc}")
+                        return
+                    self.last_values.pop(unit_num, None)
+                    unit_num = None
+                else:
+                    self.units[dev_key] = unit_num
         if unit_num is None:
             unit_num = self._free_unit()
             name = f"{prefix} {label}"[:100]
@@ -556,8 +604,23 @@ class BasePlugin:
                         Options={"Custom": f"0;{unit}"},
                         Used=1,
                     ).Create()
-                elif kind == "battery":
-                    Domoticz.Device(Name=name, Unit=unit_num, Type=243, Subtype=1, Used=1).Create()
+                elif kind == "distance":
+                    Domoticz.Device(Name=name, Unit=unit_num, Type=243, Subtype=27, Used=1).Create()
+                elif kind == "percent":
+                    Domoticz.Device(Name=name, Unit=unit_num, Type=243, Subtype=6, Used=1).Create()
+                elif kind == "kwh100":
+                    Domoticz.Device(
+                        Name=name,
+                        Unit=unit_num,
+                        Type=243,
+                        Subtype=31,
+                        Options={"Custom": "1;kwh/100"},
+                        Used=1,
+                    ).Create()
+                elif kind == "counter_time":
+                    Domoticz.Device(
+                        Name=name, Unit=unit_num, Type=113, Subtype=0, SwitchType=5, Used=1
+                    ).Create()
                 elif kind == "temp":
                     Domoticz.Device(Name=name, Unit=unit_num, Type=80, Subtype=5, Used=1).Create()
                 elif kind == "text":
@@ -574,8 +637,10 @@ class BasePlugin:
 
         if kind == "contact":
             nvalue, svalue = (1, "Open") if value else (0, "Closed")
-        elif kind == "battery":
-            nvalue, svalue = 0, str(int(float(value)))
+        elif kind == "percent":
+            nvalue, svalue = 0, str(int(value))
+        elif kind == "counter_time":
+            nvalue, svalue = int(value), str(int(value))
         elif kind == "text":
             nvalue, svalue = 0, str(value)
         else:

@@ -121,12 +121,20 @@ only when the value is present. Names are prefixed with the vehicle name
 (myAudi vehicle title, falling back to the VIN tail).
 
 | Audi data | Domoticz device |
-|---|---|
-| Odometer, range, hybrid/primary/secondary ranges, tank/oil level, AdBlue, service/oil counters, trip metrics | Custom sensor, `Type=243`, `Subtype=0`, unit label via `Options Custom` |
-| State of charge | Battery device, `Type=243`, `Subtype=1` |
+| --- | --- |
+| Odometer, range, hybrid/primary/secondary ranges, AdBlue range, service/oil-change distances | General Distance, `Type=243`, `Subtype=27` |
+| Battery (state of charge), engine/fuel range %, tank/oil level % | General Percentage, `Type=243`, `Subtype=6` |
+| Service/Oil-change time, trip durations (`… duration`, `… time`) | Counter Incremental Time, `Type=113`, `Subtype=0`, `SwitchType=5` (value in seconds) |
+| Trip electric consumption (`… electric`) | General Custom, `Type=243`, `Subtype=31`, `Options {"Custom": "1;kwh/100"}` |
+| Trip avg speed, fuel consumption | General Custom, `Type=243`, `Subtype=0`, unit label via `Options Custom` |
 | Outdoor temperature | Temperature device, `Type=80`, `Subtype=5` |
 | Doors/windows/trunk/hood open, plug connected | Contact device, `Type=244`, `Subtype=73`, `Switchtype=11` |
 | Charging state, last data time | Text sensor, `Type=243`, `Subtype=19` |
+
+Devices created by an older version with a different `Type`/`Subtype` are
+detected by their `audi:<vin>:<key>` description, logged as "recreating …
+with corrected type", deleted and recreated once (their chart history for the
+old devices is lost; delete the old ones manually to avoid duplicates).
 
 Trip buckets and metrics (per bucket: current trip and last trip since reset):
 
